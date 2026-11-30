@@ -171,9 +171,9 @@ def test_dashboard_auth_cookie_csrf_and_redaction(tmp_path):
         assert c.post('/admin/accounts',json={'cookie':'sensitive-value'},headers=headers).status_code==422
         assert 'sensitive-value' not in c.post('/admin/accounts',json={'cookie':'sensitive-value'},headers=headers).text
         assert c.post('/admin/api-key',headers=headers).json()['api_key']==s.api_key
-        token=c.cookies.get('spiritt_admin')
+        token=c.cookies.get('spiritt_admin_http')
         assert c.post('/admin/logout',headers=headers).status_code==200
-        c.cookies.set('spiritt_admin',token,path='/admin')
+        c.cookies.set('spiritt_admin_http',token,path='/admin')
         assert c.get('/admin/state').status_code==401
 
 
@@ -205,6 +205,37 @@ def test_login_rate_limited(tmp_path):
         for i in range(10):
             assert c.post('/admin/login',json={'key':'wrong'},headers={'X-Spiritt-Admin':'1'}).status_code==401
         assert c.post('/admin/login',json={'key':'wrong'},headers={'X-Spiritt-Admin':'1'}).status_code==429
+
+
+@pytest.mark.parametrize('scheme,cookie_name,other_name', [
+    ('http', 'spiritt_admin_http', '__Secure-spiritt_admin'),
+    ('https', '__Secure-spiritt_admin', 'spiritt_admin_http'),
+])
+def test_admin_session_scheme_isolation_and_logout(tmp_path, scheme, cookie_name, other_name):
+    app = create_app(tmp_path, background=False)
+    headers = {'X-Spiritt-Admin': '1'}
+    with TestClient(app, base_url=scheme+'://dashboard.test') as client:
+        client.cookies.set('spiritt_admin', 'legacy-https-session', path='/admin')
+        assert client.post('/admin/login', json={'key':'wrong'}, headers=headers).status_code == 401
+        response = client.post('/admin/login', json={'key':app.state.store.admin_key}, headers=headers)
+        assert response.status_code == 200
+        assert response.headers['set-cookie'].startswith(cookie_name+'=')
+        assert ('; Secure' in response.headers['set-cookie']) == (scheme == 'https')
+        assert client.get('/admin/state').status_code == 200
+        token = client.cookies.get(cookie_name)
+        client.cookies.clear()
+        client.cookies.set(other_name, token, path='/admin')
+        assert client.get('/admin/state').status_code == 401
+        client.cookies.clear()
+        client.cookies.set(cookie_name, token, path='/admin')
+        response = client.post('/admin/logout', headers=headers)
+        assert response.status_code == 200
+        assert 'Max-Age=0' in response.headers['set-cookie']
+        assert ('; Secure' in response.headers['set-cookie']) == (scheme == 'https')
+        assert client.get('/admin/state').status_code == 401
+        # Even replaying the signed-out token must not revive the session.
+        client.cookies.set(cookie_name, token, path='/admin')
+        assert client.get('/admin/state').status_code == 401
 
 async def test_balance_only_does_not_erase_refresh_warning(store):
     a=account(store);pool=PoolManager(store,client_factory=factory(refresh=401))

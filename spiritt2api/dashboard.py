@@ -49,11 +49,17 @@ class AdminAuth:
         self.sessions = {}
         self.attempts = {}
 
+    @staticmethod
+    def cookie_name(request):
+        # A legacy Secure cookie cannot be overwritten from HTTP. Keep scheme
+        # namespaces separate so an HTTPS -> HTTP deployment remains usable.
+        return "__Secure-spiritt_admin" if request.url.scheme == "https" else "spiritt_admin_http"
+
     def authorize(self, request, *, public=False):
         safe = request.method in {"GET", "HEAD", "OPTIONS"}
         token = request.headers.get("authorization", "").removeprefix("Bearer ")
         bearer = bool(token) and secrets.compare_digest(token.encode(), self.store.admin_key.encode())
-        session = self.sessions.get(request.cookies.get("spiritt_admin", ""), 0) > time.time()
+        session = self.sessions.get(request.cookies.get(self.cookie_name(request), ""), 0) > time.time()
         if not safe:
             origin = request.headers.get("origin")
             same_origin = str(request.base_url).rstrip("/")
@@ -98,15 +104,16 @@ def install_dashboard(app, store, pool):
         token = secrets.token_urlsafe(40)
         auth.sessions[token] = now + 43200
         response = JSONResponse({"authenticated": True})
-        response.set_cookie("spiritt_admin", token, max_age=43200, httponly=True,
+        response.set_cookie(auth.cookie_name(request), token, max_age=43200, httponly=True,
                             samesite="strict", secure=request.url.scheme == "https", path="/admin")
         return response
 
     @app.post("/admin/logout")
     async def logout(request: Request):
-        auth.sessions.pop(request.cookies.get("spiritt_admin", ""), None)
+        auth.sessions.pop(request.cookies.get(auth.cookie_name(request), ""), None)
         response = JSONResponse({"authenticated": False})
-        response.delete_cookie("spiritt_admin", path="/admin")
+        response.delete_cookie(auth.cookie_name(request), path="/admin", httponly=True,
+                               samesite="strict", secure=request.url.scheme == "https")
         return response
 
     @app.get("/admin/state")
