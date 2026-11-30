@@ -12,13 +12,11 @@ settings and matching encryption.key/api.key/admin.key over SSH. Do not copy
 mailbox credentials, browser profiles, uploaded documents, logs or captures.
 Never run two independent refreshers with the same upstream sessions.
 
-Generate a TLS certificate for your own hostname and save it at
-`/var/lib/spiritt2api/tls/server.crt` with its private key at `server.key`.
-Protect the private key (0600, service user). If self-signed, verify the
-fingerprint over SSH and explicitly trust the public certificate in clients;
-do not globally disable TLS verification. Use a trusted reverse proxy with
-your own domain/certificate for public production access. Alternatively,
-bind to loopback and access through an SSH tunnel.
+The supplied service listens on HTTP, not HTTPS. Dashboard and API keys,
+session cookies and request bodies are unencrypted in transit. Use only over
+a trusted network or an SSH tunnel; never assume that application authentication
+encrypts traffic. TLS flags remain available as an explicit operator opt-in,
+but are not enabled by the supplied service.
 
 Copy deploy/spiritt2api.env.example to /etc/spiritt2api.env and select an unused
 mapped TCP port. Install deploy/spiritt2api.service into /etc/systemd/system/.
