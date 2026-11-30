@@ -6,6 +6,7 @@ import time
 import uuid
 
 from .workspace import WorkspaceClient
+from .model_catalog import effective_effort, model_index
 
 
 def uuid7():
@@ -77,21 +78,18 @@ class Upstream:
     async def complete(self, prompt, attachments, model, effort=None):
         catalog = await self.models()
         requested = model or "kay/kay-nano"
-        chosen = next((m for m in catalog["models"] if m.get("providerID", "") + "/" + m.get("modelID", "") == requested), None)
-        if chosen is None:
-            raise UpstreamError(400, "unknown_model", "Select an exact id returned by /v1/models")
+        selection = model_index(catalog["models"]).get(requested)
+        if selection is None:
+            raise UpstreamError(400, "unknown_model", "Select a model id or thinking variant returned by /v1/models")
+        chosen = selection.model
         if chosen.get("directChatAuthoritative") and not chosen.get("directChat"):
             raise UpstreamError(400, "unsupported_model", "Upstream marks this model unavailable for direct chat")
-        effective_effort = effort or chosen.get("defaultEffort", "low")
-        if effective_effort not in chosen.get("thinkingLevels", []):
-            if chosen.get("thinkingLevels"):
-                raise UpstreamError(400, "unsupported_effort", "Selected model does not support that reasoning effort")
-            effective_effort = "off"
+        selected_effort = effective_effort(selection, effort)
         request_id, submission_id = uuid7(), uuid7()
         payload = {"requestId": request_id, "submissionId": submission_id, "createdAt": int(time.time() * 1000),
                    "harness": "pi", "text": prompt, "attachments": attachments,
                    "model": {"providerID": chosen["providerID"], "modelID": chosen["modelID"]},
-                   "reasoningEffort": effective_effort, "firstPromptCandidate": False}
+                   "reasoningEffort": selected_effort, "firstPromptCandidate": False}
         # No silent model/account substitution and no blind replay of a timed-out POST.
         data = await self.request("POST", "/api/chat/start", json=payload)
         conversation = data.get("conversationId") if isinstance(data, dict) else None
@@ -125,7 +123,8 @@ class Upstream:
                         totals["total_tokens"] += usage.get("totalTokens", 0) or 0
                     self.store.outcome(self.account["id"], 200)
                     return {"text": answer, "usage": totals, "conversation_id": conversation,
-                            "model": requested, "upstream_model": final.get("metadata", {}).get("model")}
+                            "model": requested, "upstream_model": final.get("metadata", {}).get("model"),
+                            "base_model": selection.base_id, "reasoning_effort": selected_effort}
                 await asyncio.sleep(0.8)
             raise UpstreamError(504, "upstream_timeout", "Spiritt generation timed out; do not blindly retry")
         finally:

@@ -99,3 +99,18 @@ python -m pytest -q
 ## Linux / systemd 部署
 
 见 [DEPLOY.md](DEPLOY.md)。运行数据、TLS 私钥和账号池不得进入 Git。
+
+## 思考深度模型名
+
+`GET /v1/models` 保留原始模型 ID，并根据上游 `thinkingLevels` 动态增加独立变体。
+例如 `gemini-3.8-flash-minimal`、`gemini-3.8-flash-low`、`gemini-3.8-flash-medium`、
+`gemini-3.8-flash-high`。完整名称如 `litellm/vertex_ai/gemini-3.8-flash-medium` 同样可用。
+请求只需将 `model` 设为该名称，无需额外传 `reasoning_effort`。
+
+后缀会映射为原始 provider/model 与真实 `reasoningEffort` 字段，并非仅改显示名称。
+模型后缀优先于请求中额外的 `reasoning_effort`。不带后缀仍可使用该参数；未指定或值不支持时
+采用上游声明的默认档位，默认不存在则选 low 或第一个支持的档位。响应和流式块通过
+`spiritt_base_model`、`spiritt_reasoning_effort` 标明实际选用的基础模型和深度。
+
+只为支持直接对话的模型生成变体。不猜测或硬编码各模型的档位；不同提供商有重名时不生成
+有歧义的短名称，改用完整路径。原始模型名即使自带 `-high` 等结尾也不会被错误拆分。

@@ -18,6 +18,7 @@ from .store import Store
 from .pool import PoolManager, PoolUnavailable
 from .dashboard import install_dashboard
 from .toolbridge import ToolBridge
+from .model_catalog import public_models
 from .upstream import Upstream, UpstreamError
 
 
@@ -91,9 +92,7 @@ def create_app(directory: Path, *, upstream_factory=Upstream, background=None, c
         async with pool.lease("models") as account:
             async with upstream_factory(store, account) as upstream:
                 catalog = await upstream.models()
-        return {"object": "list", "data": [{"id": m["providerID"] + "/" + m["modelID"], "object": "model",
-                "created": 0, "owned_by": "spiritt", "direct_chat": m.get("directChat", False)}
-                for m in catalog["models"]]}
+        return {"object": "list", "data": public_models(catalog["models"])}
 
     @app.post("/v1/files")
     async def upload_file(file: UploadFile = File(...), purpose: str = Form("assistants")):
@@ -166,6 +165,9 @@ def create_app(directory: Path, *, upstream_factory=Upstream, background=None, c
                       "model": result["model"], "choices": [{"index": 0, "message": message, "finish_reason": finish}],
                       "usage": result["usage"], "spiritt_conversation_id": result["conversation_id"],
                       "spiritt_upstream_model": result.get("upstream_model")}
+        if result.get("base_model") is not None:
+            completion["spiritt_base_model"] = result["base_model"]
+            completion["spiritt_reasoning_effort"] = result["reasoning_effort"]
         headers = {}
         if ignored_parameters:
             # Expose names, never their potentially sensitive values. The count-only
@@ -178,6 +180,9 @@ def create_app(directory: Path, *, upstream_factory=Upstream, background=None, c
         async def stream():
             base = {k: completion[k] for k in ("id", "created", "model")}
             base["object"] = "chat.completion.chunk"
+            if "spiritt_reasoning_effort" in completion:
+                base["spiritt_base_model"] = completion["spiritt_base_model"]
+                base["spiritt_reasoning_effort"] = completion["spiritt_reasoning_effort"]
             if ignored_parameters:
                 base["spiritt_ignored_parameters"] = ignored_parameters
             def chunk(delta, reason=None):
