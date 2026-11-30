@@ -1,0 +1,26 @@
+[Unit]
+Description=Spiritt2api HTTPS gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=spiritt2api
+Group=spiritt2api
+WorkingDirectory=/opt/spiritt2api
+Environment=PYTHONUNBUFFERED=1
+Environment=SPIRITT_DATA_DIR=/var/lib/spiritt2api
+EnvironmentFile=/etc/spiritt2api.env
+ExecStart=/opt/spiritt2api/.venv/bin/python -m spiritt2api serve --host 0.0.0.0 --port ${SPIRITT_PORT} --ssl-certfile /var/lib/spiritt2api/tls/server.crt --ssl-keyfile /var/lib/spiritt2api/tls/server.key
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/spiritt2api
+
+[Install]
+WantedBy=multi-user.target
