@@ -57,7 +57,7 @@ Apple 改用 `--provider apple`。Google 流程已实测；Apple 的导入分支
 - **图片**：支持 PNG/JPEG/WEBP/GIF 的 Base64 `image_url`，或者先上传到 `/v1/files` 后用 `file_id`。图片上传给同一工作区并原样作为附件传递。最多 8 张、每文件 10 MiB、单图 2500 万像素。
 - **文件**：支持 UTF-8 文本/Markdown/CSV/JSON、可提取文字的 PDF、DOCX。先经本地解析再放入请求；PDF 不超过 100 页，总文本不超过 20 万字符。扫描 PDF 无 OCR，需提供页面图片。不支持任意远程 URL、本机路径读取、任意二进制、Excel/PPT。
 - **SSE**：`stream=true` 返回兼容分块及 `[DONE]`，可带 usage；当前为收到并验证完整答案后分块，**不是实时逐 token 流**。
-- 不支持的采样等参数（如 `temperature`、`max_tokens`）明确报 400，不静默忽略。只支持 `n=1`。
+- **宽松参数接入**：`max_tokens`、`max_completion_tokens`、`temperature`、`top_p`、`stop`、`seed`、`response_format` 和其他附加字段不会再因白名单返回 400。当前上游没有映射的字段直接跳过，返回 `spiritt_ignored_parameters`（仅字段名）以及 `X-Spiritt-Ignored-Parameter-Count`；流式输出同样标注。跳过不代表已执行：不保证 token 上限、采样设置、JSON 模式或多个候选答案生效，每次仍返回一个结果。消息、模型名和工具定义保留必要的结构检查。
 - 不注册批量账号、不绕过验证码/手机号/Google 浏览器安全校验、不购买套餐。用户自己的配额与站点限制仍生效。
 
 ## 请求示例

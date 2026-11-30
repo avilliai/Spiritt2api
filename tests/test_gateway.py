@@ -121,8 +121,8 @@ def test_files_and_images(client):
     assert len(attachments) == 1 and MockUpstream.uploads[0][2] == image.getvalue()
 
 
-@pytest.mark.parametrize("extra", [{"temperature": 0}, {"n": 2}, {"stream": "yes"}, {"messages": []}])
-def test_reject_silently_unsupported_parameters(client, extra):
+@pytest.mark.parametrize("extra", [{"messages": []}])
+def test_reject_invalid_messages(client, extra):
     c, _ = client
     r = c.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "Hi"}], **extra})
     assert r.status_code == 400
@@ -153,8 +153,8 @@ def test_no_orphan_tool_messages(client):
         {"role": "tool", "tool_call_id": "unknown", "content": "x"}]}).status_code == 400
 
 
-@pytest.mark.parametrize("extra", [{"tool_choice": []}, {"model": []}, {"reasoning_effort": {}},
-    {"stream_options": []}, {"tools": [{"type": "function", "function": []}]}])
+@pytest.mark.parametrize("extra", [{"tool_choice": []}, {"model": []},
+    {"tools": [{"type": "function", "function": []}]}])
 def test_bad_parameter_types_fail_closed(client, extra):
     c, _ = client
     response = c.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "test"}], **extra})
@@ -184,3 +184,51 @@ def test_utf8_file_and_docx_pdf():
     buffer = io.BytesIO()
     writer.write(buffer)
     assert "PDF_MARKER_417" in extract_text("test.pdf", "application/pdf", buffer.getvalue())
+
+
+@pytest.mark.parametrize("extra", [
+    {"max_tokens": 256}, {"max_completion_tokens": 256},
+    {"temperature": 0.7, "top_p": 0.9, "frequency_penalty": 0, "presence_penalty": 0},
+    {"stop": ["END"], "seed": 42, "n": 2},
+    {"response_format": {"type": "json_object"}, "logprobs": False, "top_logprobs": 0},
+    {"metadata": {"private": "do-not-forward"}, "store": False, "service_tier": "auto"},
+    {"vendor_extra": {"arbitrary": [1, 2]}, "max_tokens": "client-supplied"},
+    {"stream_options": [], "reasoning_effort": {}, "stream": "yes"},
+])
+def test_optional_client_parameters_do_not_block_chat(client, extra):
+    c, _ = client
+    response = c.post("/v1/chat/completions", json={
+        "model": "litellm/vertex_ai/gemini-3.8-flash",
+        "messages": [{"role": "user", "content": "Hi"}], **extra})
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "HELLO"
+    assert MockUpstream.requests[-1][2] == "litellm/vertex_ai/gemini-3.8-flash"
+    assert "do-not-forward" not in MockUpstream.requests[-1][0]
+    expected = set(extra) - {"stream", "stream_options"}
+    assert expected <= set(response.json().get("spiritt_ignored_parameters", []))
+
+
+def test_optional_parameters_with_stream_and_tools(client):
+    c, _ = client
+    MockUpstream.answer = '{"content":null,"tool_calls":[{"name":"add","arguments":{"a":1,"b":2}}]}'
+    response = c.post("/v1/chat/completions", json={
+        "messages": [{"role": "user", "content": "Add 1 and 2"}],
+        "tools": [TOOL], "tool_choice": "required", "stream": True,
+        "max_tokens": 20, "temperature": 0.1,
+        "stream_options": {"include_usage": True, "include_obfuscation": False}})
+    assert response.status_code == 200
+    assert response.headers["x-spiritt-ignored-parameter-count"] == "2"
+    chunks = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
+    assert any(x.get("usage") for x in chunks)
+    assert any(x["choices"] and x["choices"][0]["finish_reason"] == "tool_calls" for x in chunks)
+    assert chunks[0]["spiritt_ignored_parameters"] == ["max_tokens", "temperature"]
+    assert response.text.endswith("data: [DONE]\n\n")
+
+
+def test_arbitrary_optional_key_cannot_inject_response_headers(client):
+    c, _ = client
+    response = c.post("/v1/chat/completions", json={
+        "messages": [{"role": "user", "content": "Hi"}], "evil\r\nInjected: yes": 123})
+    assert response.status_code == 200
+    assert "injected" not in response.headers
+    assert response.headers["x-spiritt-ignored-parameter-count"] == "1"

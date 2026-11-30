@@ -134,27 +134,26 @@ def create_app(directory: Path, *, upstream_factory=Upstream, background=None, c
             body = await request.json()
             if not isinstance(body, dict):
                 raise ValueError("Request must be a JSON object")
-            unsupported = set(body) - {"model", "messages", "tools", "tool_choice", "parallel_tool_calls", "stream", "stream_options", "reasoning_effort", "n", "user"}
-            if unsupported:
-                raise ValueError("Unsupported parameters (not silently ignored): " + ", ".join(sorted(unsupported)))
-            if body.get("n", 1) != 1:
-                raise ValueError("Only n=1 is supported")
-            if not isinstance(body.get("stream", False), bool) or not isinstance(body.get("parallel_tool_calls", True), bool):
-                raise ValueError("stream and parallel_tool_calls must be booleans")
-            options = body.get("stream_options", {})
-            if options is None:
+            # This endpoint adapts a non-OpenAI upstream. Optional client knobs must
+            # never block a chat merely because that upstream has no equivalent.
+            consumed = {"model", "messages", "tools", "tool_choice", "parallel_tool_calls",
+                        "stream", "stream_options", "reasoning_effort"}
+            ignored_parameters = sorted(set(body) - consumed)
+            streaming = body.get("stream") is True
+            options = body.get("stream_options")
+            if not isinstance(options, dict):
                 options = {}
-            if not isinstance(options, dict) or set(options) - {"include_usage"} or not isinstance(options.get("include_usage", False), bool):
-                raise ValueError("stream_options supports only boolean include_usage")
+            effort = body.get("reasoning_effort")
+            if effort is not None and not isinstance(effort, str):
+                ignored_parameters.append("reasoning_effort")
+                effort = None
             if body.get("model") is not None and not isinstance(body["model"], str):
                 raise ValueError("model must be a string")
-            if body.get("reasoning_effort") is not None and not isinstance(body["reasoning_effort"], str):
-                raise ValueError("reasoning_effort must be a string")
-            bridge = ToolBridge(body.get("tools"), body.get("tool_choice"), body.get("parallel_tool_calls", True))
+            bridge = ToolBridge(body.get("tools"), body.get("tool_choice"), body.get("parallel_tool_calls") is not False)
             async with pool.lease("chat") as account:
                 async with upstream_factory(store, account) as upstream:
                     messages, attachments = await prepare_messages(body.get("messages"), store, upstream.upload)
-                    result = await upstream.complete(bridge.prompt(messages), attachments, body.get("model"), body.get("reasoning_effort"))
+                    result = await upstream.complete(bridge.prompt(messages), attachments, body.get("model"), effort)
             try:
                 message, finish = bridge.parse(result["text"])
             except ValueError as error:
@@ -167,12 +166,20 @@ def create_app(directory: Path, *, upstream_factory=Upstream, background=None, c
                       "model": result["model"], "choices": [{"index": 0, "message": message, "finish_reason": finish}],
                       "usage": result["usage"], "spiritt_conversation_id": result["conversation_id"],
                       "spiritt_upstream_model": result.get("upstream_model")}
-        if not body.get("stream", False):
-            return completion
+        headers = {}
+        if ignored_parameters:
+            # Expose names, never their potentially sensitive values. The count-only
+            # header cannot be used for header injection with arbitrary JSON keys.
+            completion["spiritt_ignored_parameters"] = ignored_parameters
+            headers["X-Spiritt-Ignored-Parameter-Count"] = str(len(ignored_parameters))
+        if not streaming:
+            return JSONResponse(completion, headers=headers)
 
         async def stream():
             base = {k: completion[k] for k in ("id", "created", "model")}
             base["object"] = "chat.completion.chunk"
+            if ignored_parameters:
+                base["spiritt_ignored_parameters"] = ignored_parameters
             def chunk(delta, reason=None):
                 return "data: " + json.dumps({**base, "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}, ensure_ascii=False) + "\n\n"
             yield chunk({"role": "assistant", "content": ""})
@@ -182,9 +189,9 @@ def create_app(directory: Path, *, upstream_factory=Upstream, background=None, c
                 for offset in range(0, len(message["content"]), 120):
                     yield chunk({"content": message["content"][offset:offset + 120]})
             yield chunk({}, finish)
-            if (body.get("stream_options") or {}).get("include_usage"):
+            if options.get("include_usage") is True:
                 yield "data: " + json.dumps({**base, "choices": [], "usage": result["usage"]}) + "\n\n"
             yield "data: [DONE]\n\n"
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **headers})
 
     return app
